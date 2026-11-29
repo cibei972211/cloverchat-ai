@@ -106,6 +106,9 @@ struct RootView: View {
 
     // MARK: - 消息列表
 
+    /// 底部渐隐带高度（pt）。和内容 bottom padding 联动，改一处即可。
+    private let fadeHeight: CGFloat = 34
+
     private var messageList: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -126,7 +129,9 @@ struct RootView: View {
                     }
                 }
                 .padding(.top, 12)
-                .padding(.bottom, 12)
+                // 底部留出渐隐带的高度：滚到底时最后一条气泡停在渐隐带上方，
+                // 不会被淡掉，也不会贴着输入区硬切。
+                .padding(.bottom, fadeHeight + 6)
                 .padding(.horizontal, 16)
             }
             .scrollDismissesKeyboard(.immediately)
@@ -135,6 +140,26 @@ struct RootView: View {
             .onAppear { scrollToBottom(proxy) }
             .onChange(of: chat.messages) { _ in scrollToBottom(proxy) }
             .onChange(of: chat.waitingReply) { _ in scrollToBottom(proxy) }
+            // 底部软边（v27）：
+            // 原来消息滚到输入区上沿时被 ScrollView 边界一刀切断，硬邦邦一道线。
+            // 这里用 alpha mask 让最底下一条消息渐隐消失在背景里 —— 只裁掉"淡出"，
+            // 不画任何色块，所以透过输入区的玻璃看到的还是原来的背景图，视觉上是通透的。
+            .mask(
+                ZStack(alignment: .bottom) {
+                    Rectangle().fill(Color.black)
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black.opacity(0.92), location: 0.35),
+                            .init(color: .black.opacity(0.55), location: 0.68),
+                            .init(color: .black.opacity(0), location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: fadeHeight)
+                }
+            )
             // 顶栏作为"安全区插入"：布局上占位（首帧就正确，第一条时间胶囊不会被头像压住），
             // 但拖动内容时消息仍能滚到玻璃下面 —— 不再是硬裁切，松手由 ScrollView 自己回弹。
             .safeAreaInset(edge: .top, spacing: 10) {

@@ -3,6 +3,7 @@ import SwiftUI
 // MARK: - 底部输入区：加号（47×47 玻璃）+ 主题/信息面板 + 麦克风/发送
 
 struct Composer: View {
+    @EnvironmentObject private var profile: ProfileModel
     @EnvironmentObject private var chat: ChatModel
     @EnvironmentObject private var speech: SpeechRecognizer
 
@@ -13,12 +14,24 @@ struct Composer: View {
     @FocusState private var inputFocused: Bool
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            plusButton
-            inputPanel
+        VStack(spacing: 7) {
+            HStack(alignment: .bottom, spacing: 10) {
+                plusButton
+                inputPanel
+            }
+            .padding(.horizontal, 16)
+
+            // 输入区正下方那行小字（v27）。名字跟着「应用外观」里改的名称走，
+            // 用户在设置里改名，这里立刻跟着变。
+            Text("\(profile.appName) 是一款 AI，可能会犯错")
+                .font(.system(size: 10.5))
+                .foregroundColor(.white.opacity(0.5))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 10)
+        .padding(.bottom, 6)
         .onChange(of: speech.transcript) { text in
             if speech.isRecording { draft = text }
         }
