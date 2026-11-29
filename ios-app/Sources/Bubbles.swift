@@ -47,15 +47,20 @@ struct MessageBubble: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(outgoing ? Color.white.opacity(0.9) : Color.white.opacity(0.72))
             }
-            if outgoing {
-                // 用户自己打的字原样显示，不解析 Markdown（他写 "**" 就是两个星号）
-                Text(text)
-                    .font(.system(size: 16.5))
-                    .lineSpacing(3)
-                    .foregroundColor(.white)
-            } else {
-                // AI 回复走 Markdown（v29）：标题、列表、代码块、引用都能正常显示
-                MarkdownView(text: text, size: 16.5)
+            if let attachment = message?.attachment {
+                attachmentView(attachment)
+            }
+            if !text.isEmpty {
+                if outgoing {
+                    // 用户自己打的字原样显示，不解析 Markdown（他写 "**" 就是两个星号）
+                    Text(text)
+                        .font(.system(size: 16.5))
+                        .lineSpacing(3)
+                        .foregroundColor(.white)
+                } else {
+                    // AI 回复走 Markdown：标题、列表、表格、代码块、引用都能正常显示
+                    MarkdownView(text: text, size: 16.5)
+                }
             }
         }
         .padding(.horizontal, 15)
@@ -68,6 +73,43 @@ struct MessageBubble: View {
             content.background(sendBubbleShape)
         } else {
             content.glassPanel(cornerRadius: 21)
+        }
+    }
+
+    /// 附件：图片直接铺成圆角缩略图；文件给一个小卡片（图标 + 名字 + MIME）
+    @ViewBuilder
+    private func attachmentView(_ attachment: Attachment) -> some View {
+        if let image = attachment.image() {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 178, height: 178)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
+                )
+                .padding(.bottom, 4)
+        } else {
+            HStack(spacing: 9) {
+                Image(systemName: attachment.systemIcon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.94))
+                    .frame(width: 32, height: 32)
+                    .background(Color.white.opacity(0.15),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(attachment.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Text(attachment.mime)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.white.opacity(0.5))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.bottom, 4)
         }
     }
 

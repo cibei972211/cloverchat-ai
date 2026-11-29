@@ -39,4 +39,6 @@ targets:
           NSAllowsArbitraryLoads: true
         NSSpeechRecognitionUsageDescription: 用于将你的语音转换成文字填入输入框。
         NSMicrophoneUsageDescription: 用于语音听写输入。
+        NSCameraUsageDescription: 用于拍照并发送给 AI 看。
+        NSPhotoLibraryUsageDescription: 用于从相册里挑图片发给 AI。
         ITSAppUsesNonExemptEncryption: false

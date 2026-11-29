@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - 根视图
 //
@@ -20,6 +22,13 @@ struct RootView: View {
     @State private var callPresented = false
     @State private var conversationsPresented = false
 
+    // 附件（v30）：加号里拍照/相册/文件，选完先挂在输入区上方
+    @State private var pendingAttachment: Attachment?
+    @State private var showCamera = false
+    @State private var showPhotoPicker = false
+    @State private var showFileImporter = false
+    @State private var photoItem: PhotosPickerItem?
+
     enum SheetKind: String, Identifiable {
         case plus, theme, settings
         var id: String { rawValue }
@@ -33,7 +42,9 @@ struct RootView: View {
         // 切页时背景不动，只有内容层用 .opacity 交叉淡出淡入。
         ZStack {
             if conversationsPresented {
-                ConversationsScreen(showsBackground: false, onClose: closeConversations)
+                ConversationsScreen(showsBackground: false,
+                                    onClose: closeConversations,
+                                    onSettings: { activeSheet = .settings })
                     .transition(.opacity)
             } else {
                 chatScreen
@@ -53,6 +64,35 @@ struct RootView: View {
         .fullScreenCover(isPresented: $callPresented) {
             CallScreen()
         }
+        // 拍照：相机不可用（模拟器）时 CameraPicker 自己退回相册
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { image in
+                if let saved = Attachment.saveImage(image) { pendingAttachment = saved }
+            }
+            .ignoresSafeArea()
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { item in
+            guard let item else { return }
+            Haptics.fire(.pick)
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data),
+                   let saved = Attachment.saveImage(image) {
+                    pendingAttachment = saved
+                }
+                photoItem = nil
+            }
+        }
+        .fileImporter(isPresented: $showFileImporter,
+                      allowedContentTypes: [.item],
+                      allowsMultipleSelection: false) { result in
+            guard case let .success(urls) = result, let url = urls.first else { return }
+            Haptics.fire(.pick)
+            if let saved = Attachment.saveFile(at: url) {
+                pendingAttachment = saved
+            }
+        }
     }
 
     private var chatScreen: some View {
@@ -63,7 +103,10 @@ struct RootView: View {
         // 内容能滚到输入区后面、被 Composer 自己的雾面背板糊掉，不再有硬切线。
         messageList
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(onPlus: { activeSheet = .plus }, draft: $draft, subject: $subject)
+                Composer(onPlus: { activeSheet = .plus },
+                         draft: $draft,
+                         subject: $subject,
+                         pendingAttachment: $pendingAttachment)
             }
     }
 
@@ -174,18 +217,30 @@ struct RootView: View {
         switch kind {
         case .plus:
             PlusSheet(
-                onNewChat: { chat.newChat(); resetDraft(); activeSheet = nil },
-                onTheme: { navigate(to: .theme) },
-                onSettings: { navigate(to: .settings) },
-                onClear: { chat.clearChat(); resetDraft(); activeSheet = nil }
+                onCamera: { openPicker { showCamera = true } },
+                onPhotos: { openPicker { showPhotoPicker = true } },
+                onFiles: { openPicker { showFileImporter = true } },
+                onClear: {
+                    chat.clearChat()
+                    resetDraft()
+                    activeSheet = nil
+                }
             )
-            .presentationDetents([.medium])
+            .presentationDetents([.height(330)])
         case .theme:
             ThemeSheet()
                 .presentationDetents([.medium, .large])
         case .settings:
             SettingsSheet()
                 .presentationDetents([.large])
+        }
+    }
+
+    /// 加号面板选完一项后，先等面板收起来，再弹系统的相机/相册/文件选择器
+    private func openPicker(_ action: @escaping () -> Void) {
+        activeSheet = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            action()
         }
     }
 
@@ -200,6 +255,7 @@ struct RootView: View {
     private func resetDraft() {
         draft = ""
         subject = ""
+        pendingAttachment = nil
     }
 }
 

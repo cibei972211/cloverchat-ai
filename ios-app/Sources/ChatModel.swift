@@ -7,6 +7,8 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var text: String
     var subject: String = ""
     var time = Date()
+    /// 可选附件。旧版本存档里没有这个字段，Codable 合成用 decodeIfPresent，能正常读回。
+    var attachment: Attachment? = nil
 
     enum Role: String, Codable {
         case user, assistant
@@ -25,7 +27,11 @@ struct Conversation: Identifiable, Codable, Equatable {
     var preview: String {
         guard let last = messages.last else { return "空的对话" }
         let prefix = last.role == .user ? "你：" : ""
-        return prefix + last.text.replacingOccurrences(of: "\n", with: " ")
+        var body = last.text.replacingOccurrences(of: "\n", with: " ")
+        if body.trimmingCharacters(in: .whitespaces).isEmpty, let attachment = last.attachment {
+            body = attachment.kind == .image ? "[图片]" : "[文件] " + attachment.name
+        }
+        return prefix + body
     }
 
     /// 用于搜索的全部文本
@@ -33,7 +39,11 @@ struct Conversation: Identifiable, Codable, Equatable {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return true }
         if title.lowercased().contains(q) { return true }
-        return messages.contains { $0.text.lowercased().contains(q) || $0.subject.lowercased().contains(q) }
+        return messages.contains { message in
+            message.text.lowercased().contains(q)
+                || message.subject.lowercased().contains(q)
+                || (message.attachment?.name.lowercased().contains(q) ?? false)
+        }
     }
 }
 
@@ -47,12 +57,14 @@ final class ChatModel: ObservableObject {
     @Published var conversations: [Conversation] = []
 
     private let profile: ProfileModel
+    private let memory: MemoryModel
     private var streamTask: Task<Void, Never>?
     private let fileURL: URL
     private let storeURL: URL
 
-    init(profile: ProfileModel) {
+    init(profile: ProfileModel, memory: MemoryModel) {
         self.profile = profile
+        self.memory = memory
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         fileURL = docs.appendingPathComponent("chat.json")
         storeURL = docs.appendingPathComponent("conversations.json")
@@ -67,11 +79,16 @@ final class ChatModel: ObservableObject {
         }
     }
 
-    func send(text: String, subject: String) {
+    func send(text: String, subject: String, attachment: Attachment? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        // 只发一张图、一个字都不打，也算一条有效消息
+        guard !trimmed.isEmpty || attachment != nil else { return }
         let cleanSubject = subject.trimmingCharacters(in: .whitespaces)
-        messages.append(ChatMessage(role: .user, text: trimmed, subject: cleanSubject, time: Date()))
+        messages.append(ChatMessage(role: .user,
+                                    text: trimmed,
+                                    subject: cleanSubject,
+                                    time: Date(),
+                                    attachment: attachment))
         persist()
         // v24：不再因为"正在回复"就把新消息吞掉。任何一次发送都会重置冷却计时，
         // 让用户能连着发几条，最后一起交给 AI。
@@ -127,6 +144,9 @@ final class ChatModel: ObservableObject {
                 .replacingOccurrences(of: "\n", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !line.isEmpty { return String(line.prefix(18)) }
+            if let attachment = first.attachment {
+                return attachment.kind == .image ? "图片对话" : attachment.name
+            }
         }
         return "新的对话"
     }
@@ -173,13 +193,20 @@ final class ChatModel: ObservableObject {
 
         let name = profile.name
         let config = profile.apiConfig
-        let systemPrompt = profile.systemPrompt
+
+        // 提示词 = 用户自己写的 + 记忆块。两者都空就真的不发送 system 消息。
+        var promptParts: [String] = []
+        let userPrompt = profile.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !userPrompt.isEmpty { promptParts.append(userPrompt) }
+        let memoryBlock = memory.promptBlock
+        if !memoryBlock.isEmpty { promptParts.append(memoryBlock) }
+        let systemPrompt = promptParts.joined(separator: "\n\n")
+
         let delay = max(0, profile.replyDelaySeconds)
         // 历史在调度时取快照；期间再来新消息会重新调度，所以快照始终跟得上
-        let history = messages.suffix(20).map {
-            ChatTurn(role: $0.role.rawValue, content: $0.text)
-        }
+        let history = Self.buildTurns(from: Array(messages.suffix(20)))
         let userText = messages.last(where: { $0.role == .user })?.text ?? ""
+        let messageCount = messages.count
 
         streamTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -228,6 +255,40 @@ final class ChatModel: ObservableObject {
         }
     }
 
+    /// 把消息压成 ChatTurn：
+    /// - 文件附件把能读到的文本塞进正文（读不了就报个名字，别让模型假装看过）
+    /// - 图片只在「最后一条带图的用户消息」上转 base64，其余降级成文字
+    private static func buildTurns(from slice: [ChatMessage]) -> [ChatTurn] {
+        let lastImageIndex = slice.lastIndex { $0.role == .user && $0.attachment?.kind == .image }
+
+        return slice.enumerated().map { index, message in
+            var content = message.text
+
+            if let attachment = message.attachment {
+                if attachment.kind == .file {
+                    if let fileText = attachment.textContent() {
+                        content = "[附件：\(attachment.name)]\n\(fileText)\n\n" + content
+                    } else {
+                        content = "[附件：\(attachment.name)（\(attachment.mime)，内容未读取）]\n" + content
+                    }
+                } else if index != lastImageIndex {
+                    content = "[此前发送过一张图片]\n" + content
+                }
+            }
+
+            if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                content = "（请看我发的这张图）"
+            }
+
+            var imageData: Data? = nil
+            if index == lastImageIndex, let attachment = message.attachment {
+                imageData = try? Data(contentsOf: attachment.url)
+            }
+
+            return ChatTurn(role: message.role.rawValue, content: content, imageData: imageData)
+        }
+    }
+
     /// 一次性落成气泡（v26 取消逐字输出）：
     /// 消息进列表 + 三点消失，必须在同一个主线程 tick 内完成，
     /// 这样 SwiftUI 只合成一帧，不会出现"气泡没了、消息还没到"的空档。
@@ -240,6 +301,11 @@ final class ChatModel: ObservableObject {
         messages.append(ChatMessage(role: .assistant, text: text, time: Date()))
         persist()
         waitingReply = false
+
+        // 记忆抽取：后台跑，失败静默。每 6 条消息才真的发一次请求。
+        memory.scheduleExtraction(history: Self.buildTurns(from: Array(messages.suffix(18))),
+                                  messageCount: messages.count,
+                                  config: profile.apiConfig)
     }
 
     private func persist() {

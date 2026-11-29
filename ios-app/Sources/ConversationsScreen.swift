@@ -10,6 +10,8 @@ struct ConversationsScreen: View {
     var showsBackground: Bool = true
     /// 关闭回调。嵌在根视图里时不能用 @Environment(\.dismiss)，走这里。
     var onClose: () -> Void = {}
+    /// 右上角设置入口（v30：AI 设置整体从加号菜单搬到这里）
+    var onSettings: () -> Void = {}
 
     @EnvironmentObject private var profile: ProfileModel
     @EnvironmentObject private var chat: ChatModel
@@ -123,6 +125,17 @@ struct ConversationsScreen: View {
                 .foregroundColor(.white.opacity(0.55))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
+
+            Button {
+                Haptics.fire(.tap)
+                onSettings()
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 42, height: 42)
+            }
+            .glassButton(cornerRadius: 21)
         }
         .padding(.horizontal, 16)
     }

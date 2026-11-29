@@ -29,21 +29,21 @@ private func sheetRow(icon: String,
 // MARK: - 加号菜单
 
 struct PlusSheet: View {
-    let onNewChat: () -> Void
-    let onTheme: () -> Void
-    let onSettings: () -> Void
+    let onCamera: () -> Void
+    let onPhotos: () -> Void
+    let onFiles: () -> Void
     let onClear: () -> Void
 
     var body: some View {
         VStack(spacing: 4) {
-            Text("操作")
+            Text("发送")
                 .font(.system(size: 17, weight: .bold))
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 10)
 
-            sheetRow(icon: "plus.bubble.fill", tint: .green, title: "新对话", action: onNewChat)
-            sheetRow(icon: "photo.on.rectangle", tint: .blue, title: "聊天背景", action: onTheme)
-            sheetRow(icon: "gearshape.fill", tint: .gray, title: "AI 设置", action: onSettings)
+            sheetRow(icon: "camera.fill", tint: .orange, title: "拍照", action: onCamera)
+            sheetRow(icon: "photo.on.rectangle.angled", tint: .blue, title: "相册", action: onPhotos)
+            sheetRow(icon: "folder.fill", tint: .teal, title: "文件", action: onFiles)
             Divider().overlay(Color.white.opacity(0.12)).padding(.vertical, 6)
             sheetRow(icon: "trash.fill", tint: .red, title: "清空对话", destructive: true, action: onClear)
         }
@@ -169,7 +169,10 @@ struct ThemeSheet: View {
 
 struct SettingsSheet: View {
     @EnvironmentObject private var profile: ProfileModel
+    @EnvironmentObject private var memory: MemoryModel
     @Environment(\.dismiss) private var dismiss
+
+    @State private var newMemory = ""
 
     @State private var name = ""
     @State private var baseUrl = ""
@@ -303,6 +306,10 @@ struct SettingsSheet: View {
 
                 delayRow
 
+                Rectangle().fill(Color.white.opacity(0.12)).frame(height: 0.8).padding(.vertical, 4)
+
+                memorySection
+
                 Text("提示词就是你自己的设定，原样作为 system 消息发送。留空就完全不发送，模型按接口原始行为回复 —— 内置人设已经去掉了。头像、名字与设置只保存在本机。")
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.5))
@@ -375,6 +382,113 @@ struct SettingsSheet: View {
                             cropTarget = nil
                         })
         }
+    }
+
+    // MARK: - 长期记忆
+
+    private var memorySection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text("长期记忆")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.6))
+
+                Spacer()
+
+                if memory.extracting {
+                    ProgressView()
+                        .scaleEffect(0.55)
+                        .tint(.white)
+                }
+
+                Text("\(memory.count) 条")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.4))
+            }
+
+            HStack(spacing: 8) {
+                TextField("手动记一条，例如：叫我小苏", text: $newMemory)
+                    .font(.system(size: 14))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 40)
+                    .background(Color.white.opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                Button {
+                    Haptics.fire(.pick)
+                    memory.add(newMemory, auto: false)
+                    newMemory = ""
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 40, height: 40)
+                }
+                .glassButton(cornerRadius: 12, haptic: .pick)
+            }
+
+            if memory.items.isEmpty {
+                Text("还什么都没记住。聊满 6 条之后会自动从对话里提炼，也可以在上面手动加。")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.4))
+                    .lineSpacing(1.5)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(memory.items.reversed().enumerated()), id: \.element.id) { index, item in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.08))
+                                .frame(height: 0.6)
+                        }
+                        HStack(alignment: .top, spacing: 8) {
+                            Circle()
+                                .fill(Color.white.opacity(0.38))
+                                .frame(width: 4, height: 4)
+                                .padding(.top, 6)
+                            Text(item.text)
+                                .font(.system(size: 13))
+                                .foregroundColor(.white.opacity(0.86))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button {
+                                Haptics.fire(.warning)
+                                memory.remove(item)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(.white.opacity(0.45))
+                                    .frame(width: 26, height: 26)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.vertical, 6)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 2)
+                .background(Color.white.opacity(0.07),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                Button {
+                    Haptics.fire(.warning)
+                    memory.clear()
+                } label: {
+                    Text("清空全部记忆")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.72))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
+                }
+                .glassButton(cornerRadius: 11, haptic: .warning)
+            }
+
+            Text("记忆会拼进每次请求的系统提示，换新对话也有效。模型每 6 条消息自动提炼一次；不想让它记的直接删掉就行。")
+                .font(.system(size: 11.5))
+                .foregroundColor(.white.opacity(0.42))
+                .lineSpacing(2)
+        }
+        .padding(.top, 2)
     }
 
     /// 图标预览：有自定义就用它，否则用默认的三叶草占位

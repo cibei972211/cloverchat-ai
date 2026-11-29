@@ -2,15 +2,18 @@ import SwiftUI
 
 // MARK: - 轻量 Markdown
 //
-// 只为聊天气泡服务，不追求完整 CommonMark：
-// 模型真正会写出来的东西就那几样 —— 标题、段落、有序/无序列表、代码块、引用、分割线。
-// 行内的粗体/斜体/行内代码/链接交给系统的 AttributedString(markdown:)。
+// 只为聊天气泡服务，不追求完整 CommonMark。覆盖：
+// 标题 / 段落 / 无序列表 / 有序列表 / 任务列表 / 表格 / 代码块 / 引用 / 分割线，
+// 行内的粗体、斜体、删除线、行内代码、链接交给系统的 AttributedString(markdown:)。
 //
 // 样式原则（避免"气泡里塞了另一个 App"的割裂感）：
 // 1. 字号、行距、前景色全部从气泡继承，只有标题和代码块按级别微调。
-// 2. 代码块不用纯黑，用气泡自己那层玻璃的加深色（黑 26%），边缘留一圈白 10% 细线。
-// 3. 列表用「•」和数字，不画彩色圆点、不改字体族。
-// 4. 标题不做巨幅放大，最多比正文大 4.5pt，保证气泡宽度不炸。
+// 2. 代码块用气泡玻璃的加深色（黑 26%），边缘一圈白 10% 细线。
+// 3. 列表用「•」和数字，不画彩色圆点、不换字体族。
+// 4. 标题最多比正文大 4.5pt，保证气泡宽度不炸。
+// 5. 列表识别放宽：全角空格缩进、•/·/▪ 圆点、1、1）1. 都认，
+//    中文输入法敲出来的列表不会掉回段落。
+// 6. 表格不横滚（横滚会把气泡撑满），改用均分列 + 小字号，宁可挤也不破宽度。
 
 struct MDBlock: Identifiable {
     enum Kind {
@@ -18,6 +21,8 @@ struct MDBlock: Identifiable {
         case paragraph(String)
         case bullet(depth: Int, text: String)
         case ordered(depth: Int, marker: String, text: String)
+        case task(depth: Int, checked: Bool, text: String)
+        case table(headers: [String], rows: [[String]])
         case code(lang: String, body: String)
         case quote(String)
         case divider
@@ -78,6 +83,22 @@ enum MDParser {
                 continue
             }
 
+            // 表格：| a | b |  紧跟一行 |---|---|
+            if trimmed.hasPrefix("|"), i + 1 < lines.count, isTableSeparator(lines[i + 1]) {
+                flush()
+                let headers = splitRow(trimmed)
+                var rows: [[String]] = []
+                i += 2
+                while i < lines.count {
+                    let row = lines[i].trimmingCharacters(in: .whitespaces)
+                    guard row.hasPrefix("|") else { break }
+                    rows.append(splitRow(row))
+                    i += 1
+                }
+                emit(.table(headers: headers, rows: rows))
+                continue
+            }
+
             // 分割线
             if trimmed == "---" || trimmed == "***" || trimmed == "___" {
                 flush()
@@ -112,7 +133,7 @@ enum MDParser {
                 continue
             }
 
-            // 列表
+            // 列表（无序 / 有序 / 任务）
             if let kind = listItem(line) {
                 flush()
                 emit(kind)
@@ -128,30 +149,83 @@ enum MDParser {
         return blocks
     }
 
+    // MARK: - 列表识别
+
+    private static let bulletMarks = ["- ", "* ", "+ ", "• ", "· ", "▪ ", "◦ ", "‣ "]
+    private static let bareBullets = ["•", "·", "▪", "◦", "‣"]
+
     private static func listItem(_ line: String) -> MDBlock.Kind? {
-        let indent = line.prefix { $0 == " " || $0 == "\t" }.count
+        // 全角空格当普通缩进处理（中文输入法下很常见）
+        let normalized = line.replacingOccurrences(of: "\u{3000}", with: "  ")
+        let indent = normalized.prefix { $0 == " " || $0 == "\t" }.count
         let depth = min(indent / 2, 3)
-        let body = line.trimmingCharacters(in: .whitespaces)
+        let body = normalized.trimmingCharacters(in: .whitespaces)
 
-        if body.hasPrefix("- ") || body.hasPrefix("* ") || body.hasPrefix("+ ") {
-            return .bullet(depth: depth, text: String(body.dropFirst(2)))
-        }
-
-        // 有序列表：1. / 1)（最多三位数字，避免把 "2026年" 误判成列表）
-        var idx = body.startIndex
-        var num = ""
-        while idx < body.endIndex, body[idx].isNumber, num.count < 3 {
-            num.append(body[idx])
-            idx = body.index(after: idx)
-        }
-        if !num.isEmpty, idx < body.endIndex, body[idx] == "." || body[idx] == ")" {
-            let afterMark = body.index(after: idx)
-            if afterMark < body.endIndex, body[afterMark] == " " {
-                return .ordered(depth: depth, marker: num,
-                                text: String(body[body.index(after: afterMark)...]))
+        // 任务列表 - [ ] / - [x]
+        for mark in ["- ", "* ", "+ "] where body.hasPrefix(mark) {
+            let rest = String(body.dropFirst(mark.count))
+            if rest.hasPrefix("[ ] ") || rest.hasPrefix("[x] ") || rest.hasPrefix("[X] ") {
+                let checked = rest.hasPrefix("[x] ") || rest.hasPrefix("[X] ")
+                return .task(depth: depth, checked: checked, text: String(rest.dropFirst(4)))
             }
         }
+
+        for mark in bulletMarks where body.hasPrefix(mark) {
+            return .bullet(depth: depth, text: String(body.dropFirst(mark.count)))
+        }
+
+        // 只有圆点、后面不带空格的写法
+        for mark in bareBullets where body.hasPrefix(mark) {
+            let rest = String(body.dropFirst(mark.count)).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty { return .bullet(depth: depth, text: rest) }
+        }
+
+        // 有序列表：1. / 1) / 1、/ （1）
+        var scan = Substring(body)
+        if scan.hasPrefix("（") || scan.hasPrefix("(") { scan = scan.dropFirst() }
+
+        var digits = ""
+        var cursor = scan.startIndex
+        while cursor < scan.endIndex, scan[cursor].isNumber, digits.count < 3 {
+            digits.append(scan[cursor])
+            cursor = scan.index(after: cursor)
+        }
+        if !digits.isEmpty, cursor < scan.endIndex {
+            let mark = scan[cursor]
+            if mark == "." || mark == ")" || mark == "、" || mark == "）" {
+                var after = scan.index(after: cursor)
+                if after < scan.endIndex, scan[after] == " " || scan[after] == "\u{3000}" {
+                    after = scan.index(after: after)
+                }
+                let content = String(scan[after...]).trimmingCharacters(in: .whitespaces)
+                if !content.isEmpty {
+                    return .ordered(depth: depth, marker: digits, text: content)
+                }
+            }
+        }
+
         return nil
+    }
+
+    // MARK: - 表格
+
+    private static func isTableSeparator(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("|") || trimmed.hasPrefix(":") || trimmed.hasPrefix("-") else {
+            return false
+        }
+        guard trimmed.contains("-") else { return false }
+        let allowed = Set("|-: \t")
+        return trimmed.allSatisfy { allowed.contains($0) }
+    }
+
+    private static func splitRow(_ line: String) -> [String] {
+        var body = line.trimmingCharacters(in: .whitespaces)
+        if body.hasPrefix("|") { body.removeFirst() }
+        if body.hasSuffix("|") { body.removeLast() }
+        return body
+            .components(separatedBy: "|")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
     }
 }
 
@@ -180,7 +254,7 @@ enum MDInline {
         for (range, intent, link) in runs {
             if let intent {
                 if intent.contains(.code) {
-                    result[range].font = .system(size: max(size - 1.5, 11), design: .monospaced)
+                    result[range].font = .system(size: max(size - 1.5, 10.5), design: .monospaced)
                     result[range].backgroundColor = Color.white.opacity(0.16)
                     result[range].foregroundColor = Color.white.opacity(0.96)
                 } else {
@@ -223,12 +297,14 @@ struct MarkdownView: View {
     private func gap(previous: MDBlock, next: MDBlock) -> CGFloat {
         if isList(previous), isList(next) { return 3.5 }
         if case .heading = next.kind { return 10 }
+        if case .table = next.kind { return 7 }
+        if case .table = previous.kind { return 7 }
         return 8
     }
 
     private func isList(_ block: MDBlock) -> Bool {
         switch block.kind {
-        case .bullet, .ordered: return true
+        case .bullet, .ordered, .task: return true
         default: return false
         }
     }
@@ -284,6 +360,20 @@ private struct MDBlockView: View {
             }
             .padding(.leading, CGFloat(depth) * 13)
 
+        case let .task(depth, checked, text):
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                    .font(.system(size: size * 0.78, weight: .semibold))
+                    .foregroundColor(color.opacity(checked ? 0.85 : 0.5))
+                Text(MDInline.render(text, size: size, color: color.opacity(checked ? 0.72 : 1)))
+                    .lineSpacing(3)
+                    .strikethrough(checked, color: color.opacity(0.4))
+            }
+            .padding(.leading, CGFloat(depth) * 13)
+
+        case let .table(headers, rows):
+            MDTableView(headers: headers, rows: rows, size: size, color: color)
+
         case let .code(lang, body):
             VStack(alignment: .leading, spacing: 5) {
                 if !lang.isEmpty {
@@ -314,7 +404,6 @@ private struct MDBlockView: View {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(color.opacity(0.34))
                     .frame(width: 2.5)
-                    .frame(maxHeight: .infinity)
                 Text(MDInline.render(text, size: size * 0.97, color: color.opacity(0.84)))
                     .lineSpacing(3)
             }
@@ -325,6 +414,69 @@ private struct MDBlockView: View {
                 .fill(color.opacity(0.16))
                 .frame(height: 0.8)
                 .padding(.vertical, 3)
+        }
+    }
+}
+
+// MARK: - 表格
+
+private struct MDTableView: View {
+    let headers: [String]
+    let rows: [[String]]
+    let size: CGFloat
+    let color: Color
+
+    private var columns: Int {
+        max(headers.count, rows.map { $0.count }.max() ?? 0, 1)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !headers.isEmpty {
+                row(headers, isHeader: true)
+                Rectangle()
+                    .fill(color.opacity(0.18))
+                    .frame(height: 0.8)
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, cells in
+                if index > 0 {
+                    Rectangle()
+                        .fill(color.opacity(0.10))
+                        .frame(height: 0.6)
+                }
+                row(cells, isHeader: false)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.black.opacity(0.16))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(color.opacity(0.12), lineWidth: 0.8)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func row(_ cells: [String], isHeader: Bool) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(0..<columns, id: \.self) { index in
+                let cell = index < cells.count ? cells[index] : ""
+                Text(MDInline.render(cell,
+                                     size: size * 0.76,
+                                     color: color.opacity(isHeader ? 0.95 : 0.88),
+                                     weight: isHeader ? .semibold : .regular))
+                    .lineSpacing(1.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
+                if index < columns - 1 {
+                    Rectangle()
+                        .fill(color.opacity(0.10))
+                        .frame(width: 0.6)
+                }
+            }
         }
     }
 }
