@@ -8,6 +8,15 @@ struct ChatTurn {
     var imageData: Data? = nil
 }
 
+/// 一次完整回复的结果：正文 + 思考过程 + 花了几秒
+struct ChatReply {
+    var text: String
+    /// 模型的 reasoning_content（DeepSeek / o 系列 / 中转常给）。空表示这家接口没给。
+    var reasoning: String = ""
+    /// 从发请求到收完的秒数
+    var seconds: Double = 0
+}
+
 final class APIClient {
     // MARK: - 主对话
 
@@ -20,7 +29,8 @@ final class APIClient {
     /// - systemPrompt: 用户自己写的提示词 + 记忆块。两者都空时**完全不发送 system 消息**。
     func complete(config: APIConfig,
                   systemPrompt: String,
-                  history: [ChatTurn]) async throws -> String {
+                  history: [ChatTurn]) async throws -> ChatReply {
+        let started = Date()
         let messages = Self.buildMessages(systemPrompt: systemPrompt, history: history)
 
         let body: [String: Any] = [
@@ -36,6 +46,7 @@ final class APIClient {
         }
 
         var full = ""
+        var thinking = ""
         for try await line in bytes.lines {
             guard line.hasPrefix("data:") else { continue }
             let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
@@ -45,15 +56,26 @@ final class APIClient {
                   let choices = object["choices"] as? [[String: Any]] else { continue }
 
             // 兼容流式 delta
-            if let delta = choices.first?["delta"] as? [String: Any],
-               let piece = delta["content"] as? String, !piece.isEmpty {
-                full += piece
-                continue
+            if let delta = choices.first?["delta"] as? [String: Any] {
+                // 思考过程：DeepSeek 系列叫 reasoning_content，部分中转叫 reasoning
+                let piece = Self.text(of: delta, keys: ["reasoning_content", "reasoning"])
+                if !piece.isEmpty {
+                    thinking += piece
+                    continue
+                }
+                if let body = delta["content"] as? String, !body.isEmpty {
+                    full += body
+                    continue
+                }
             }
             // 兼容某些中转在 stream 模式下直接吐整段 message
-            if let message = choices.first?["message"] as? [String: Any],
-               let piece = message["content"] as? String, !piece.isEmpty {
-                full = piece
+            if let message = choices.first?["message"] as? [String: Any] {
+                if thinking.isEmpty {
+                    thinking = Self.text(of: message, keys: ["reasoning_content", "reasoning"])
+                }
+                if let body = message["content"] as? String, !body.isEmpty {
+                    full = body
+                }
             }
         }
 
@@ -61,7 +83,17 @@ final class APIClient {
         guard !trimmed.isEmpty else {
             throw URLError(.cannotParseResponse)
         }
-        return trimmed
+        return ChatReply(text: trimmed,
+                         reasoning: thinking.trimmingCharacters(in: .whitespacesAndNewlines),
+                         seconds: Date().timeIntervalSince(started))
+    }
+
+    /// 从字典里按多个候选键取字符串（有的接口给 null，as? String 自然是 nil）
+    private static func text(of dict: [String: Any], keys: [String]) -> String {
+        for key in keys {
+            if let value = dict[key] as? String, !value.isEmpty { return value }
+        }
+        return ""
     }
 
     // MARK: - 记忆抽取

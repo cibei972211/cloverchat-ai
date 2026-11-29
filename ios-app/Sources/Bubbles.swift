@@ -16,6 +16,9 @@ struct MessageBubble: View {
         self.liveText = liveText
     }
 
+    /// 思考过程是否展开（每个气泡自己记，不串）
+    @State private var thinkingExpanded = false
+
     private var outgoing: Bool {
         message?.role == .user
     }
@@ -42,6 +45,10 @@ struct MessageBubble: View {
     private var bubbleCore: some View {
         // maxWidth 只封顶不撑开；Spacer(minLength: 0) 保证窄屏不溢出
         let content = VStack(alignment: .leading, spacing: 3) {
+            if !outgoing, let reasoning = message?.reasoning, !reasoning.isEmpty {
+                thinkingBlock(reasoning, message?.thinkingSeconds)
+                    .padding(.bottom, 4)
+            }
             if let subject = message?.subject, !subject.isEmpty {
                 Text(subject)
                     .font(.system(size: 13, weight: .bold))
@@ -74,6 +81,54 @@ struct MessageBubble: View {
         } else {
             content.glassPanel(cornerRadius: 21)
         }
+    }
+
+    /// 思考过程：一行"思考过程 · 用时 X 秒"的小胶囊，点一下展开原文
+    private func thinkingBlock(_ reasoning: String, _ seconds: Double?) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Button {
+                Haptics.fire(.soft)
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    thinkingExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(thinkingLabel(seconds))
+                        .font(.system(size: 12, weight: .medium))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .rotationEffect(.degrees(thinkingExpanded ? 180 : 0))
+                }
+                .foregroundColor(.white.opacity(thinkingExpanded ? 0.85 : 0.55))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.08), in: Capsule())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+
+            if thinkingExpanded {
+                Text(reasoning)
+                    .font(.system(size: 12.5))
+                    .lineSpacing(3)
+                    .foregroundColor(.white.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white.opacity(0.055),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+    }
+
+    private func thinkingLabel(_ seconds: Double?) -> String {
+        guard let seconds, seconds > 0 else { return "思考过程" }
+        if seconds < 60 {
+            return String(format: "思考过程 · 用时 %.0f 秒", seconds)
+        }
+        return String(format: "思考过程 · 用时 %d 分 %d 秒", Int(seconds) / 60, Int(seconds) % 60)
     }
 
     /// 附件：图片直接铺成圆角缩略图；文件给一个小卡片（图标 + 名字 + MIME）

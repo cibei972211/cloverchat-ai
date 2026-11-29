@@ -9,6 +9,11 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var time = Date()
     /// 可选附件。旧版本存档里没有这个字段，Codable 合成用 decodeIfPresent，能正常读回。
     var attachment: Attachment? = nil
+    /// 模型给的思考过程（reasoning_content）。必须 Optional：
+    /// 非 Optional 带默认值时合成 Codable 仍然要求键存在，老存档会解码失败、整段对话丢光。
+    var reasoning: String? = nil
+    /// 这次回复花了几秒
+    var thinkingSeconds: Double? = nil
 
     enum Role: String, Codable {
         case user, assistant
@@ -232,21 +237,21 @@ final class ChatModel: ObservableObject {
 
             if config.isConfigured {
                 do {
-                    let full = try await APIClient().complete(config: config,
-                                                              systemPrompt: systemPrompt,
-                                                              history: history)
+                    let reply = try await APIClient().complete(config: config,
+                                                               systemPrompt: systemPrompt,
+                                                               history: history)
                     if Task.isCancelled { return }
-                    self.deliver(full)
+                    self.deliver(reply)
                 } catch {
                     if Task.isCancelled { return }
-                    let reply = PersonaEngine.reply(for: userText, subject: "", name: name)
-                    self.deliver(reply)
+                    let fallback = PersonaEngine.reply(for: userText, subject: "", name: name)
+                    self.deliver(ChatReply(text: fallback))
                 }
             } else {
-                let reply = PersonaEngine.reply(for: userText, subject: "", name: name)
+                let fallback = PersonaEngine.reply(for: userText, subject: "", name: name)
                 try? await Task.sleep(nanoseconds: 420_000_000)
                 if Task.isCancelled { return }
-                self.deliver(reply)
+                self.deliver(ChatReply(text: fallback))
             }
 
             if !Task.isCancelled {
@@ -292,13 +297,18 @@ final class ChatModel: ObservableObject {
     /// 一次性落成气泡（v26 取消逐字输出）：
     /// 消息进列表 + 三点消失，必须在同一个主线程 tick 内完成，
     /// 这样 SwiftUI 只合成一帧，不会出现"气泡没了、消息还没到"的空档。
-    private func deliver(_ reply: String) {
-        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func deliver(_ reply: ChatReply) {
+        let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             waitingReply = false
             return
         }
-        messages.append(ChatMessage(role: .assistant, text: text, time: Date()))
+        let thinking = reply.reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
+        messages.append(ChatMessage(role: .assistant,
+                                    text: text,
+                                    time: Date(),
+                                    reasoning: thinking.isEmpty ? nil : thinking,
+                                    thinkingSeconds: reply.seconds > 0.05 ? reply.seconds : nil))
         persist()
         waitingReply = false
 
@@ -306,6 +316,60 @@ final class ChatModel: ObservableObject {
         memory.scheduleExtraction(history: Self.buildTurns(from: Array(messages.suffix(18))),
                                   messageCount: messages.count,
                                   config: profile.apiConfig)
+    }
+
+    // MARK: - 主动发消息（v31）
+
+    /// 由 RootView 的计时器每 20 秒问一次：到点了没？
+    /// 只在 App 前台跑 —— iOS 不给普通 App 定时后台执行的能力，退出后就只能等下次打开补算。
+    func checkProactive() {
+        guard profile.proactiveEnabled else { return }
+        guard profile.apiConfig.isConfigured else { return }
+        // 正在回就别插队，下一个 tick 再说
+        guard !streaming, !waitingReply else { return }
+        let interval = max(1, profile.proactiveIntervalMinutes) * 60
+        let last = profile.proactiveLastAt ?? Date()
+        guard Date().timeIntervalSince(last) >= interval else { return }
+        proactiveSend()
+    }
+
+    /// 让 AI 自己开口。走和正常回复同一条链路，只是历史末尾塞一条"没人说话"的指令。
+    private func proactiveSend() {
+        profile.proactiveLastAt = Date()
+
+        let config = profile.apiConfig
+        var parts: [String] = []
+        let userPrompt = profile.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !userPrompt.isEmpty { parts.append(userPrompt) }
+        let instruction = profile.proactivePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !instruction.isEmpty { parts.append("【主动发言】\n" + instruction) }
+        let memoryBlock = memory.promptBlock
+        if !memoryBlock.isEmpty { parts.append(memoryBlock) }
+        let systemPrompt = parts.joined(separator: "\n\n")
+
+        var history = Self.buildTurns(from: Array(messages.suffix(18)))
+        history.append(ChatTurn(role: "user",
+                                content: "[自动触发] 用户这会儿没说话。按上面的主动发言设定，直接说一句你要说的话。"
+                                    + "不要提到「系统」「触发」「指令」，也不要解释你在干什么。"))
+
+        waitingReply = true
+        streamTask?.cancel()
+        streamTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let reply = try await APIClient().complete(config: config,
+                                                           systemPrompt: systemPrompt,
+                                                           history: history)
+                if Task.isCancelled {
+                    self.waitingReply = false
+                    return
+                }
+                self.deliver(reply)
+            } catch {
+                if Task.isCancelled { return }
+                self.waitingReply = false
+            }
+        }
     }
 
     private func persist() {

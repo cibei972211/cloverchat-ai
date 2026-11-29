@@ -29,6 +29,9 @@ struct RootView: View {
     @State private var showFileImporter = false
     @State private var photoItem: PhotosPickerItem?
 
+    /// 主动发消息的心跳：20 秒问一次"到点了没"。放 @State 里，视图重建不会把计时器丢外面。
+    @State private var proactiveTicker = Timer.publish(every: 20, on: .main, in: .common).autoconnect()
+
     enum SheetKind: String, Identifiable {
         case plus, theme, settings
         var id: String { rawValue }
@@ -83,6 +86,9 @@ struct RootView: View {
                 }
                 photoItem = nil
             }
+        }
+        .onReceive(proactiveTicker) { _ in
+            chat.checkProactive()
         }
         .fileImporter(isPresented: $showFileImporter,
                       allowedContentTypes: [.item],

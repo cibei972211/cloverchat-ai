@@ -174,6 +174,11 @@ struct SettingsSheet: View {
 
     @State private var newMemory = ""
 
+    // 主动发消息
+    @State private var proactiveOn = false
+    @State private var proactiveMinutes: Double = 30
+    @State private var proactiveText = ""
+
     @State private var name = ""
     @State private var baseUrl = ""
     @State private var apiKey = ""
@@ -306,6 +311,8 @@ struct SettingsSheet: View {
 
                 delayRow
 
+                proactiveSection
+
                 Rectangle().fill(Color.white.opacity(0.12)).frame(height: 0.8).padding(.vertical, 4)
 
                 memorySection
@@ -354,6 +361,9 @@ struct SettingsSheet: View {
             prompt = profile.systemPrompt
             delaySeconds = profile.replyDelaySeconds
             appName = profile.appName
+            proactiveOn = profile.proactiveEnabled
+            proactiveMinutes = profile.proactiveIntervalMinutes
+            proactiveText = profile.proactivePrompt
         }
         .onChange(of: avatarItem) { item in
             guard let item else { return }
@@ -573,6 +583,107 @@ struct SettingsSheet: View {
         }
     }
 
+    // MARK: - 主动发消息
+
+    private var proactiveSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("主动发消息")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.6))
+                    Text("到点让它自己开口找你")
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.35))
+                }
+                Spacer()
+                Toggle("", isOn: $proactiveOn)
+                    .labelsHidden()
+                    .tint(Palette.sendMid)
+            }
+
+            if proactiveOn {
+                HStack(spacing: 12) {
+                    Slider(value: $proactiveMinutes, in: 5...600, step: 5)
+                        .tint(Color.white.opacity(0.85))
+                    Text(intervalLabel)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.85))
+                        .frame(width: 82, alignment: .trailing)
+                        .monospacedDigit()
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(ProfileModel.proactivePresets) { preset in
+                            Button {
+                                Haptics.fire(.pick)
+                                proactiveText = preset.text
+                            } label: {
+                                Text(preset.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.92))
+                                    .padding(.horizontal, 11)
+                                    .frame(height: 30)
+                                    .background(Color.white.opacity(0.10), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("说什么")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.45))
+                    ZStack(alignment: .topLeading) {
+                        if proactiveText.isEmpty {
+                            Text("例如：像朋友那样随口问一句对方在干嘛")
+                                .font(.system(size: 14))
+                                .foregroundColor(.white.opacity(0.32))
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 11)
+                                .allowsHitTesting(false)
+                        }
+                        TextEditor(text: $proactiveText)
+                            .font(.system(size: 14))
+                            .foregroundColor(.white)
+                            .scrollContentBackground(.hidden)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                    }
+                    .frame(height: 78)
+                    .background(Color.white.opacity(0.09),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                    )
+                }
+
+                Text("这条只是追加给模型的额外指令，会和你上面的 AI 提示词一起发。计时只在 App 开着的时候走；切后台再回来会补算，彻底退出就不会发 —— iOS 不给普通 App 定时后台执行的权限。")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.45))
+                    .lineSpacing(2)
+            }
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.15), lineWidth: 0.8)
+        )
+    }
+
+    private var intervalLabel: String {
+        let m = Int(proactiveMinutes)
+        if m >= 120 && m % 60 == 0 { return "每 \(m / 60) 小时" }
+        return "每 \(m) 分钟"
+    }
+
     /// 连发等待：发完消息先攒一会儿，再一起交给 AI
     private var delayRow: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -623,6 +734,9 @@ struct SettingsSheet: View {
         profile.name = String(name.trimmingCharacters(in: .whitespaces).prefix(12))
         profile.systemPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.replyDelaySeconds = delaySeconds
+        profile.proactiveEnabled = proactiveOn
+        profile.proactiveIntervalMinutes = proactiveMinutes
+        profile.proactivePrompt = proactiveText.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedApp = String(appName.trimmingCharacters(in: .whitespaces).prefix(10))
         if !trimmedApp.isEmpty { profile.appName = trimmedApp }
         profile.apiConfig = APIConfig(
