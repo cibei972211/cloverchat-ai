@@ -47,10 +47,16 @@ struct MessageBubble: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(outgoing ? Color.white.opacity(0.9) : Color.white.opacity(0.72))
             }
-            Text(text)
-                .font(.system(size: 16.5))
-                .lineSpacing(3)
-                .foregroundColor(.white)
+            if outgoing {
+                // 用户自己打的字原样显示，不解析 Markdown（他写 "**" 就是两个星号）
+                Text(text)
+                    .font(.system(size: 16.5))
+                    .lineSpacing(3)
+                    .foregroundColor(.white)
+            } else {
+                // AI 回复走 Markdown（v29）：标题、列表、代码块、引用都能正常显示
+                MarkdownView(text: text, size: 16.5)
+            }
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 10)
