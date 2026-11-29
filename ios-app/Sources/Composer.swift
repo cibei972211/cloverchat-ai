@@ -32,6 +32,34 @@ struct Composer: View {
                 .padding(.horizontal, 16)
         }
         .padding(.bottom, 6)
+        // 雾面背板（v28）：
+        // Composer 现在是底部安全区里的浮层，消息会从它后面滑过去。
+        // 没有这层背板的话，文字会清晰地穿过输入区周围的空白，比原来的一刀切更难看；
+        // 有了它，滚到底部的消息是被「糊掉」的 —— 隐约可见、不刺眼，也没有硬切线。
+        // 顶边用 alpha 渐变淡入，避免材质出现一条明显的「开始模糊」的横线。
+        .background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                LinearGradient(
+                    colors: [Color.black.opacity(0.02), Color.black.opacity(0.16)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0), location: 0),
+                        .init(color: .black.opacity(0.80), location: 0.26),
+                        .init(color: .black, location: 0.58),
+                        .init(color: .black, location: 1)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .ignoresSafeArea(edges: .bottom)
+        }
         .onChange(of: speech.transcript) { text in
             if speech.isRecording { draft = text }
         }
